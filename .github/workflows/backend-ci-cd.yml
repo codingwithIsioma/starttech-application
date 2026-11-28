@@ -6,7 +6,6 @@ on:
         paths:
             - backend/**
             - k8s/**
-            - .github/workflows/backend-ci-cd.yml
 
 permissions:
     contents: read

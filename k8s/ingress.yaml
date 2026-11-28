@@ -8,6 +8,21 @@ metadata:
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/group.name: starttech
     alb.ingress.kubernetes.io/healthcheck-path: /health
+    # Strip the /api/v1 prefix before forwarding: e.g /api/v1/tasks -> /tasks
+    alb.ingress.kubernetes.io/transforms.backend-api: >
+      [
+        {
+          "type": "url-rewrite",
+            "urlRewriteConfig": {
+                "rewrites": [
+                    {
+                        "regex": "^\\/api\\/(.+)$",
+                        "replace": "/$1"
+                    }
+                ]
+            }
+        }
+      ]
 spec:
   ingressClassName: alb
   rules:
