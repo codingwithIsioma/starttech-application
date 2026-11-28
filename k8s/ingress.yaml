@@ -16,7 +16,7 @@ metadata:
             "urlRewriteConfig": {
                 "rewrites": [
                     {
-                        "regex": "^\\/api\\/(.+)$",
+                        "regex": "^/api/v1/(.*)$",
                         "replace": "/$1"
                     }
                 ]

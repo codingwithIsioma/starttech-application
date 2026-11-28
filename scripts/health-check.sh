@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Check that the backend and frontend are up.
-# Usage: CF_DOMAIN=<dxxxx.cloudfront.net> ./scripts/health-check.sh
+# Usage: ./scripts/health-check.sh
 set -euo pipefail
+
+CF_DOMAIN=$(aws cloudfront list-distributions --region us-east-1 \
+  --query "DistributionList.Items[?Origins.Items[?Id=='S3-Frontend']].DomainName | [0]" --output text)
 
 echo "== Pods"
 kubectl rollout status deployment/backend-api --timeout=60s

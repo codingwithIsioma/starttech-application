@@ -74,6 +74,10 @@ spec:
               value: "d33n4iw7k2xc9f.cloudfront.net"
             - name: ALLOWED_ORIGINS
               value: "https://d33n4iw7k2xc9f.cloudfront.net"
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "20"]
           volumeMounts:
             - name: dotenv
               mountPath: /app/.env
@@ -100,6 +104,7 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+      terminationGracePeriodSeconds: 40
       volumes:
         - name: dotenv
           configMap:
