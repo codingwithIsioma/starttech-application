@@ -71,9 +71,9 @@ spec:
             - name: SECURE_COOKIE
               value: "true"
             - name: COOKIE_DOMAINS
-              value: "d3ckz1apirqhgk.cloudfront.net"
+              value: "d33n4iw7k2xc9f.cloudfront.net"
             - name: ALLOWED_ORIGINS
-              value: "https://d3ckz1apirqhgk.cloudfront.net"
+              value: "https://d33n4iw7k2xc9f.cloudfront.net"
           volumeMounts:
             - name: dotenv
               mountPath: /app/.env
