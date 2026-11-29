@@ -8,27 +8,43 @@ The infrastructure (VPC, EKS, S3, CloudFront, ElastiCache, ECR) is provisioned s
 
 ## Architecture
 
+```mermaid
+flowchart TD
+    user(["👤 Browser"])
+
+    subgraph edge["Edge"]
+        cf["<b>CloudFront</b><br/>single distribution · HTTPS"]
+    end
+
+    subgraph static["Frontend"]
+        s3[("<b>S3 bucket</b><br/>starttech-frontend-bucket-*<br/>React build · private (OAC)")]
+    end
+
+    subgraph vpc["VPC · starttech-vpc"]
+        alb["<b>ALB</b> · starttech-alb<br/>Ingress rule: /api (Prefix)<br/>rewrite ^/api/v1/(.*)$ → /$1"]
+
+        subgraph eks["EKS · starttech-cluster"]
+            svc["<b>Service</b> backend-api<br/>ClusterIP :8080"]
+            pods["<b>Deployment</b> backend-api<br/>2 pods · Go API :8080"]
+        end
+
+        redis[("<b>ElastiCache Redis</b><br/>starttech-redis :6379")]
+        nat["NAT gateway"]
+    end
+
+    mongo[("<b>MongoDB Atlas</b>")]
+
+    user -- "HTTPS" --> cf
+    cf -- "* (default)<br/>origin S3-Frontend" --> s3
+    cf -- "/api/*  · TTL 0<br/>origin ALB-Backend" --> alb
+    alb --> svc --> pods
+    pods -- "REDIS_HOST" --> redis
+    pods -- "MONGO_URI" --> nat --> mongo
 ```
-                         ┌──────────────────────────────────────────┐
-                         │   CloudFront (single distribution, HTTPS) │
- Browser ── HTTPS ──────▶│                                          │
-                         │  *        ──▶ S3-Frontend  (OAC)          │──▶ S3 bucket (React build)
-                         │  /api/*   ──▶ ALB-Backend  (HTTP, no cache)│──┐
-                         └──────────────────────────────────────────┘  │
-                                                                       ▼
-                                        ALB (AWS Load Balancer Controller, ingress group "starttech")
-                                          rule: /api (Prefix)
-                                          rewrite: ^/api/v1/(.*)$ → /$1
-                                                                       │
-                                                                       ▼
-                                         Service backend-api (ClusterIP :8080)
-                                                                       │
-                                                                       ▼
-                                   Deployment backend-api (2 pods, Go API :8080)
-                                          │                         │
-                                          ▼                         ▼
-                              MongoDB Atlas (MONGO_URI)   ElastiCache Redis (REDIS_HOST)
-```
+
+**Request path for an API call:** `GET https://<cloudfront>/api/v1/tasks` → CloudFront (`/api/*`) → ALB (matches `/api`, rewrites to `/tasks`) → Service → pod.
+
+**CI/CD:** the two GitHub Actions pipelines in this repo deploy into this stack. The frontend pipeline builds the app, syncs it to S3 and invalidates CloudFront. The backend pipeline builds an image, scans it, pushes it to ECR and runs `kubectl apply`.
 
 | Component | Where it runs |
 |---|---|
@@ -84,7 +100,7 @@ starttech-application/
 ## Prerequisites
 
 - **Infrastructure deployed** from `starttech-infra`. That repo creates the EKS cluster, the AWS Load Balancer Controller, the base ALB ingress, S3, CloudFront, ECR and ElastiCache.
-- **A MongoDB Atlas cluster.** Under **Network Access**, allow the VPC's NAT gateway public IP. All traffic from the EKS nodes leaves through it.
+- **A MongoDB Atlas cluster.** All traffic from the EKS nodes leaves through the VPC's NAT gateway, and its public IP changes every time the infra is recreated. Under **Network Access**, either allow `0.0.0.0/0` once (the database is still protected by its credentials) or add the current NAT IP after each `terraform apply`.
 - **Local tools** (only needed for the scripts and manual steps): `aws` CLI v2, `kubectl`, `docker`, `go`, `node`/`npm`, `gh` (optional).
 - **AWS CLI region set to `us-east-1`:**
   ```bash
@@ -108,29 +124,35 @@ Set these under **Settings → Secrets and variables → Actions**:
 | `EKS_CLUSTER_NAME` | Secret | `starttech-cluster` |
 | `MONGO_URI` | Secret | Atlas connection string (`mongodb+srv://...`) |
 | `JWT_SECRET_KEY` | Secret | Long random string, for example `openssl rand -base64 48` |
-| `FRONTEND_S3_BUCKET` | Secret | `starttech-frontend-bucket-<account-id>` |
-| `CLOUDFRONT_DISTRIBUTION_ID` | Secret | CloudFront distribution ID (`E...`) |
+None of these change when the infrastructure is recreated. The values that do change are looked up from AWS on every run, as described below.
 
-`CLOUDFRONT_DISTRIBUTION_ID` changes whenever the infrastructure is recreated. Get the new value with:
-```bash
-aws cloudfront list-distributions \
-  --query "DistributionList.Items[?Origins.Items[?Id=='S3-Frontend']].Id | [0]" --output text
-```
+### Infrastructure values looked up at deploy time
+
+Some values change each time the infrastructure is recreated. The pipelines and scripts look them up from AWS by their fixed names, so nothing has to be edited by hand:
+
+| Value | Looked up from | Used by |
+|---|---|---|
+| Redis endpoint | ElastiCache cluster `starttech-redis` | Backend: `__REDIS_HOST__` in `deployment.yaml` |
+| CloudFront domain | The distribution with origin `S3-Frontend` | Backend: `__CF_DOMAIN__` in `deployment.yaml`; `health-check.sh` |
+| CloudFront distribution ID | The distribution with origin `S3-Frontend` | Frontend: cache invalidation |
+| S3 bucket name | That distribution's `S3-Frontend` origin | Frontend: `s3 sync` |
+
+`k8s/deployment.yaml` holds the placeholders `__REDIS_HOST__` and `__CF_DOMAIN__`. The backend pipeline and `deploy-backend.sh` replace them with `sed` just before `kubectl apply`. **Don't commit real values in their place.**
+
+The deployer IAM user needs `elasticache:DescribeCacheClusters`, `cloudfront:ListDistributions` and `cloudfront:GetDistribution` for these lookups.
 
 ### Backend environment (`k8s/deployment.yaml`)
 
 | Variable | Source | Notes |
 |---|---|---|
 | `MONGO_URI`, `JWT_SECRET_KEY` | Secret `backend-api-secrets` | Created by the pipeline from GitHub secrets. Never committed |
-| `REDIS_HOST` | Plain value | ElastiCache primary endpoint |
+| `REDIS_HOST` | `__REDIS_HOST__`, filled in at deploy time | ElastiCache endpoint |
 | `REDIS_ADDR` | `$(REDIS_HOST):6379` | The address the app actually reads, built from `REDIS_HOST` |
 | `ENABLE_CACHE` | `true` | |
-| `COOKIE_DOMAINS` | CloudFront domain | Required for the login cookie to be accepted |
-| `ALLOWED_ORIGINS` | `https://<cloudfront-domain>` | |
+| `COOKIE_DOMAINS` | `__CF_DOMAIN__`, filled in at deploy time | Required for the login cookie to be accepted |
+| `ALLOWED_ORIGINS` | `https://__CF_DOMAIN__`, filled in at deploy time | |
 | `LOG_FORMAT` / `LOG_LEVEL` | `json` / `INFO` | Structured logs on stdout |
 | `PORT`, `DB_NAME`, `SECURE_COOKIE` | Plain values | |
-
-After the infrastructure is recreated, update `REDIS_HOST`, `COOKIE_DOMAINS` and `ALLOWED_ORIGINS` with the new endpoint and domain.
 
 **Why there's a ConfigMap mounted at `/app/.env`:** the backend loads config with Viper, which only reads environment variables for keys it already knows from its `.env` file. The image's default `.env` doesn't list some keys, such as `REDIS_ADDR`, so those env vars would be ignored. The `backend-api-dotenv` ConfigMap replaces that file with one listing every key; the actual values still come from the `env:` section. **If you add a new env var to the Deployment, add its key to the ConfigMap too.**
 
@@ -150,8 +172,9 @@ Both pipelines run on pushes to `main`. You can also start them manually from th
 1. `npm ci`
 2. `npm audit` security scan
 3. `npm run build` with `VITE_API_BASE_URL=/api/v1`
-4. `aws s3 sync dist/ s3://$FRONTEND_S3_BUCKET --delete`
-5. `aws cloudfront create-invalidation --paths "/*"`
+4. Look up the CloudFront distribution ID and S3 bucket name from AWS
+5. `aws s3 sync dist/ s3://$BUCKET --delete`
+6. `aws cloudfront create-invalidation --paths "/*"`
 
 **Backend: `backend-ci-cd.yml`** (runs on changes to `backend/**` or `k8s/**`)
 1. `go vet` and `go test ./...`
@@ -159,8 +182,10 @@ Both pipelines run on pushes to `main`. You can also start them manually from th
 3. Trivy image scan. Fixable HIGH and CRITICAL findings in OS packages fail the build; Go library findings are only reported
 4. Push to ECR
 5. Update `k8s/deployment.yaml` with the new image tag
-6. `aws eks update-kubeconfig`, create or update the `backend-api-secrets` Secret, then `kubectl apply -f k8s/`
-7. `kubectl rollout status deployment/backend-api`
+6. `aws eks update-kubeconfig`, then create or update the `backend-api-secrets` Secret
+7. Look up the Redis endpoint and CloudFront domain, and fill in the placeholders
+8. Label the namespace for ALB pod readiness gates (idempotent)
+9. `kubectl apply -f k8s/`, then `kubectl rollout status deployment/backend-api`
 
 ```bash
 gh workflow run "Frontend CI-CD" --ref main
@@ -174,10 +199,12 @@ gh run watch
 # Backend: test, build, scan, push, deploy
 kubectl apply -f k8s/config.yaml        # first time only: Secret with MONGO_URI / JWT_SECRET_KEY (gitignored)
 ./scripts/deploy-backend.sh
+git checkout k8s/deployment.yaml        # undo the filled-in image/Redis/domain values; don't commit them
 
 # Frontend: build and upload
 FRONTEND_S3_BUCKET=starttech-frontend-bucket-<account-id> \
-CLOUDFRONT_DISTRIBUTION_ID=<distribution-id> \
+CLOUDFRONT_DISTRIBUTION_ID=$(aws cloudfront list-distributions \
+  --query "DistributionList.Items[?Origins.Items[?Id=='S3-Frontend']].Id | [0]" --output text) \
 ./scripts/deploy-frontend.sh
 ```
 
@@ -196,9 +223,9 @@ CLOUDFRONT_DISTRIBUTION_ID=<distribution-id> \
 | Service | `ClusterIP`, port 8080 → 8080 | |
 | Ingress | class `alb`, group `starttech`, target type `ip` | Joins the ALB created by Terraform |
 
-For zero-downtime rollouts, also enable ALB pod readiness gates on the namespace (one-time):
+For zero-downtime rollouts, ALB pod readiness gates are enabled on the namespace. The backend pipeline applies this label on every run:
 ```bash
-kubectl label namespace default elbv2.k8s.aws/pod-readiness-gate-inject=enabled
+kubectl label namespace default elbv2.k8s.aws/pod-readiness-gate-inject=enabled --overwrite
 ```
 
 ---
@@ -249,7 +276,8 @@ To roll back the frontend, re-run the frontend workflow on an earlier commit, or
 | Login "succeeds" but the page never moves on | API calls aren't reaching the backend, or the cookie domain is wrong | Run `curl $CF/api/v1/health` and check `COOKIE_DOMAINS` |
 | 502s during a rollout | Pods terminate before the ALB deregisters them | Keep the `preStop` hook and enable readiness gates |
 | `rollout status` times out | New pods never become ready | `kubectl logs <pod> --previous` and `kubectl describe pod <pod>` |
-| `NoSuchDistribution` in the frontend pipeline | Stale `CLOUDFRONT_DISTRIBUTION_ID` after the infra was recreated | Update the secret |
+| Logs say `lookup ...cache.amazonaws.com...: no such host` | A placeholder in `deployment.yaml` was mistyped, so `sed` didn't replace it fully | The placeholders must be exactly `__REDIS_HOST__` and `__CF_DOMAIN__` |
+| Pipeline fails at the lookup step, or a value comes out as `None` | The infra isn't up yet, or the deployer lacks the describe/list permissions | Run the infra workflow first; check the IAM permissions |
 | AWS CLI `ResourceNotFound` / `NotFound` errors | CLI pointed at the wrong region | `export AWS_DEFAULT_REGION=us-east-1` |
 
 ---
@@ -299,7 +327,7 @@ aws cloudfront list-distributions --query 'DistributionList.Items[].Id'
 All of these should return empty lists.
 
 **6. Outside AWS**
-- Remove the NAT IP from Atlas Network Access.
+- Remove the NAT IP from Atlas Network Access (if you added it instead of `0.0.0.0/0`).
 - Delete the grader IAM user's access key and console password once grading is done:
   ```bash
   aws iam delete-access-key --user-name start-tech-grader --access-key-id <key-id>
@@ -308,12 +336,21 @@ All of these should return empty lists.
 
 ### Redeploying later
 
-After recreating the infrastructure, update these before pushing:
-- `CLOUDFRONT_DISTRIBUTION_ID` secret
-- `REDIS_HOST`, `COOKIE_DOMAINS` and `ALLOWED_ORIGINS` in `k8s/deployment.yaml`
-- the NAT gateway IP in Atlas Network Access
+Nothing in this repo needs editing, because the changing values are looked up at deploy time.
 
-Then re-enable the workflows (`gh workflow enable ...`) and run them.
+1. Run the infra workflow in `starttech-infra` and wait for it to finish.
+2. If Atlas doesn't allow `0.0.0.0/0`, add the new NAT IP:
+   ```bash
+   aws ec2 describe-nat-gateways --filter Name=state,Values=available \
+     --query 'NatGateways[].NatGatewayAddresses[].PublicIp' --output text
+   ```
+3. Re-enable the workflows if they were disabled, then run them, in either order:
+   ```bash
+   gh workflow enable "Backend CI-CD"; gh workflow enable "Frontend CI-CD"
+   gh workflow run "Backend CI-CD" --ref main
+   gh workflow run "Frontend CI-CD" --ref main
+   ```
+4. Run `./scripts/health-check.sh`.
 
 ---
 
