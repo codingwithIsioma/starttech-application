@@ -126,6 +126,19 @@ jobs:
                 --from-literal=JWT_SECRET_KEY='${{ secrets.JWT_SECRET_KEY }}' \
                 --dry-run=client -o yaml | kubectl apply -f -
 
+            # Get needed infra values from aws and dynamically update the deployment file with those values
+            - name: Fill in Infra values
+              run: |
+                REDIS_HOST=$(aws elasticache describe-cache-clusters --cache-cluster-id starttech-redis \
+                  --show-cache-node-info --query 'CacheClusters[0].CacheNodes[0].Endpoint.Address' --output text)
+                CF_DOMAIN=$(aws cloudfront list-distributions \
+                  --query "DistributionList.Items[?Origins.Items[?Id=='S3-Frontend']].DomainName | [0]" --output text)
+                sed -i "s|__REDIS_HOST__|$REDIS_HOST|g; s|__CF_DOMAIN__|$CF_DOMAIN|g" k8s/deployment.yaml
+                grep -E 'REDIS_HOST|COOKIE_DOMAINS|ALLOWED_ORIGINS' -A1 k8s/deployment.yaml
+
+            - name: Enable ALB readiness gates
+              run: kubectl label namespace default elbv2.k8s.aws/pod-readiness-gate-inject=enabled --overwrite
+
             - name: Deploy to EKS
               run: kubectl apply -f k8s/
 

@@ -54,7 +54,7 @@ spec:
                 secretKeyRef: { name: backend-api-secrets, key: JWT_SECRET_KEY }
             # --- redis (app reads REDIS_ADDR; REDIS_HOST per brief) ---
             - name: REDIS_HOST
-              value: "starttech-redis.pv9ts1.0001.use1.cache.amazonaws.com"
+              value: "__REDIS_HOST___"
             - name: REDIS_ADDR
               value: "$(REDIS_HOST):6379"
             - name: ENABLE_CACHE
@@ -71,9 +71,9 @@ spec:
             - name: SECURE_COOKIE
               value: "true"
             - name: COOKIE_DOMAINS
-              value: "d33n4iw7k2xc9f.cloudfront.net"
+              value: "__CF_DOMAIN__"
             - name: ALLOWED_ORIGINS
-              value: "https://d33n4iw7k2xc9f.cloudfront.net"
+              value: "https://__CF_DOMAIN__"
           lifecycle:
             preStop:
               exec:

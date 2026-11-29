@@ -68,10 +68,20 @@ jobs:
                 aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
                 aws-region: ${{ vars.AWS_REGION }}
 
+            - name: Lookup S3 bucket name and Cloudfront distribution ID
+              run: |
+                DIST_ID=$(aws cloudfront list-distributions \
+                  --query "DistributionList.Items[?Origins.Items[?Id=='S3-Frontend']].Id | [0]" --output text)
+                BUCKET=$(aws cloudfront get-distribution --id "$DIST_ID" \
+                  --query "Distribution.DistributionConfig.Origins.Items[?Id=='S3-Frontend'].DomainName | [0]" \
+                  --output text | cut -d. -f1)
+                echo "DIST_ID=$DIST_ID" >> "$GITHUB_ENV"
+                echo "BUCKET=$BUCKET" >> "$GITHUB_ENV"
+
             - name: Upload build file to S3 bucket
-              run: aws s3 sync dist/ s3://${{ secrets.FRONTEND_S3_BUCKET }} --delete
+              run: aws s3 sync dist/ "s3://$BUCKET" --delete
 
             - name: Invalidate CloudFront cache
-              run: aws cloudfront create-invalidation --distribution-id ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }} --paths "/*"
+              run: aws cloudfront create-invalidation --distribution-id "${DIST_ID}" --paths "/*"
 
         
