@@ -32,7 +32,7 @@ jobs:
               run: npm ci
 
             - name: Run security scan
-              run: npm audit || npm audit fix
+              run: npm audit --audit-level=critical
 
             - name: Compile static site
               run: npm run build
